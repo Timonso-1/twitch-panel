@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, count, inArray, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { timeBucket } from "@/lib/db/sql";
 import { events, messages, moderationActions } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import type { ResolvedRange } from "@/lib/range";
@@ -42,7 +43,7 @@ async function loadChannel(
   range: ResolvedRange,
 ): Promise<ChannelComparison> {
   const hourly = range.hourly;
-  const format = hourly ? "%Y-%m-%d %H:00:00" : "%Y-%m-%d";
+  const format = hourly ? "YYYY-MM-DD HH24:00:00" : "YYYY-MM-DD";
 
   const [messageRow, eventRow, moderationRow, timelineRows] = await Promise.all([
     db
@@ -50,7 +51,7 @@ async function loadChannel(
         total: count(),
         uniqueChatters: sql<number>`COUNT(DISTINCT ${messages.userId})`.mapWith(Number),
         bits: sql<number>`COALESCE(SUM(${messages.bits}), 0)`.mapWith(Number),
-        newChatters: sql<number>`COALESCE(SUM(${messages.isFirstMessage}), 0)`.mapWith(Number),
+        newChatters: sql<number>`COALESCE(SUM(CASE WHEN ${messages.isFirstMessage} THEN 1 ELSE 0 END), 0)`.mapWith(Number),
       })
       .from(messages)
       .where(and(inArray(messages.channelUuid, uuids), inRange(messages.receivedAt, range))),
@@ -77,13 +78,13 @@ async function loadChannel(
 
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${messages.receivedAt}, ${format})`,
+        bucket: timeBucket(messages.receivedAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(messages)
       .where(and(inArray(messages.channelUuid, uuids), inRange(messages.receivedAt, range)))
-      .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, ${format})`)
-      .orderBy(sql`DATE_FORMAT(${messages.receivedAt}, ${format})`),
+      .groupBy(timeBucket(messages.receivedAt, format))
+      .orderBy(timeBucket(messages.receivedAt, format)),
   ]);
 
   const total = messageRow[0]?.total ?? 0;

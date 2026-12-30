@@ -1,7 +1,7 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
 import { count, sql } from "drizzle-orm";
-import type { MySqlTable } from "drizzle-orm/mysql-core";
+import type { PgTable } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db";
 import {
   adminAlertTargets,
@@ -32,7 +32,7 @@ const SHORT = 60;
 /** Grosse Log-Tabellen – ein paar Minuten Abweichung fallen nicht ins Gewicht. */
 const LONG = 300;
 
-async function totalRows(table: MySqlTable): Promise<number> {
+async function totalRows(table: PgTable): Promise<number> {
   const [row] = await db.select({ value: count() }).from(table);
   return row?.value ?? 0;
 }

@@ -9,7 +9,7 @@ Rollen mit feingranularen Berechtigungen, Audit-Log sowie Auswertungen der aufge
 | ------------- | ------------------------------------------------------------ |
 | Framework     | Next.js 15 (App Router, React 19, Server Actions)            |
 | Sprache       | TypeScript (strict)                                          |
-| Datenbank     | MySQL 8 via Drizzle ORM + mysql2                             |
+| Datenbank     | PostgreSQL 18 via Drizzle ORM + pg                           |
 | Styling       | Tailwind CSS v4, shadcn/ui-Komponenten (Radix UI)            |
 | Diagramme     | Recharts (Area, Bar, Donut) mit Theme-Anbindung              |
 | Passwörter    | Argon2id (`@node-rs/argon2`)                                 |
@@ -38,48 +38,16 @@ Trage in der `.env` die Datenbankzugangsdaten und den erzeugten `ENCRYPTION_KEY`
 
 ### 3. Datenbank vorbereiten
 
-Die Twitch-Tabellen (`channels`, `events`, `messages`, `moderation_actions`, `users`) legt der Bot an.
-Existieren sie noch nicht, kann `sql/002_twitch_schema_reference.sql` verwendet werden.
-
-Die panel-eigenen Tabellen anlegen — die Dateien in dieser Reihenfolge einspielen:
-
-1. `sql/001_admin_schema.sql` — Accounts, Rollen, Sessions, Audit-Log
-2. `sql/003_viewer_notes.sql` — Zuschauer-Notizen und die zugehörigen Rechte
-3. `sql/004_viewer_profiles.sql` — Zwischenspeicher für Twitch-Profilbilder
-4. `sql/005_twitch_link.sql` — Twitch-Verknüpfung der Panel-Accounts
-5. `sql/006_watch_terms.sql` — Wortfilter und die zugehörigen Rechte
-6. `sql/009_viewer_flags.sql` — Zuschauer-Markierungen, Rechte für Markierungen, Auswertungen und Risiko
-7. `sql/010_alert_targets.sql` — Alarmziele, Zustellprotokoll und das zugehörige Recht
-
-> `sql/007_performance_indexes.sql` und `sql/008_drop_channel_fks.sql` sind optionale Wartungsskripte
-> und gehören nicht in die Reihenfolge oben.
-
-In HeidiSQL: Datenbank auswählen, **Datei → SQL-Datei öffnen**, dann **F9**.
-
-Über die Kommandozeile (PowerShell):
-
-```powershell
-Get-Content sql\001_admin_schema.sql | mysql -u <user> -p <datenbank>
-Get-Content sql\003_viewer_notes.sql | mysql -u <user> -p <datenbank>
-```
-
-Alternativ über Drizzle (gleicht das Schema aus dem Code mit der Datenbank ab, legt aber
-keine Fremdschlüssel an und verteilt die neuen Rechte nicht):
-
 ```bash
-npm run db:push
+npm run migrate
 ```
 
-### Datenbank auf einem entfernten Host
+Das legt alle Tabellen an, die noch fehlen: die Twitch-Tabellen (`sql/001_twitch_tables.sql`), die auch der Bot
+beschreibt, und die Tabellen des Panels (`sql/002_panel_tables.sql`). Mehrfaches Ausführen ist unschädlich, mit
+`npm run migrate -- --status` lässt sich vorher nachsehen, was offen ist.
 
-Liegt MySQL auf einem Server ohne offenen Port 3306, wird ein SSH-Tunnel benötigt:
-
-```powershell
-ssh -L 13306:127.0.0.1:3306 <ssh-user>@<ssh-host> -N
-```
-
-Danach in der `.env` `DB_HOST=127.0.0.1` und `DB_PORT=13306` setzen. Der Tunnel muss
-laufen, solange `npm run dev`, `npm run seed` oder `db:push` verwendet werden.
+Alle Zeitpunkte liegen als `timestamptz` in der Datenbank. Tages- und Stundengrenzen der Auswertungen folgen der
+Zeitzone des Prozesses (`TZ`), im Docker-Image ist das `Europe/Berlin`.
 
 ### 4. Rollen und ersten Superadmin anlegen
 
@@ -310,7 +278,7 @@ und in der Nachrichtenansicht. Im Live-Chat lässt sich per Schalter auf „nur 
 umstellen.
 
 **Zur Genauigkeit.** Die Vorauswahl in der Datenbank arbeitet mit `LIKE` bzw. `REGEXP` —
-reguläre Ausdrücke lassen sich in MySQL nicht indizieren. Die genaue Prüfung mit
+reguläre Ausdrücke lassen sich in PostgreSQL nicht indizieren. Die genaue Prüfung mit
 Wortgrenzen passiert danach in JavaScript. Deshalb sind die Trefferzahlen in der Verwaltung
 eine Obergrenze, die Trefferliste zeigt die tatsächlichen Fundstellen.
 

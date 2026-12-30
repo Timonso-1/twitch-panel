@@ -1,11 +1,13 @@
 import "server-only";
-import { and, desc, inArray, isNotNull, like, or, sql, type SQL } from "drizzle-orm";
+import { and, desc, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { adminViewerFlags, adminViewerNotes, messages, moderationActions, viewers } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
+import { watchTermsCondition } from "@/lib/queries/watch-term-condition";
 import { getActiveWatchTerms } from "@/lib/queries/watchlist";
 import { assessRisk, type RiskAssessment, type RiskSignals } from "@/lib/risk";
-import { findMatches, type WatchTermLike } from "@/lib/watchlist";
+import { findMatches } from "@/lib/watchlist";
 import type { ResolvedRange } from "@/lib/range";
 
 /**
@@ -59,21 +61,6 @@ function moderationConditions(filters: RiskFilters): SQL[] {
   return conditions;
 }
 
-/** Grobe Vorauswahl der Nachrichten, die einen Begriff treffen könnten. */
-function buildTermCondition(terms: WatchTermLike[]): SQL | undefined {
-  const conditions: SQL[] = [];
-
-  for (const term of terms) {
-    if (term.matchType === "regex") {
-      conditions.push(sql`${messages.content} REGEXP ${term.term}`);
-    } else {
-      conditions.push(like(messages.content, `%${term.term}%`));
-    }
-  }
-
-  return conditions.length > 0 ? or(...conditions) : undefined;
-}
-
 /**
  * Zählt Wortfilter-Treffer je Zuschauer für eine begrenzte Kandidatenliste.
  *
@@ -92,7 +79,7 @@ async function countTermHits(
   const relevant = allTerms.filter((term) => term.severity === "critical" || term.severity === "warning");
   if (relevant.length === 0) return result;
 
-  const termCondition = buildTermCondition(relevant);
+  const termCondition = await watchTermsCondition(relevant);
   if (!termCondition) return result;
 
   const conditions: SQL[] = [inRange(messages.receivedAt, filters.range), inArray(messages.userId, userIds), termCondition];
@@ -135,7 +122,7 @@ export async function getRiskList(filters: RiskFilters): Promise<RiskEntry[]> {
         timeouts: sql<number>`SUM(CASE WHEN ${moderationActions.action} = 'timeout' THEN 1 ELSE 0 END)`.mapWith(Number),
         deletes: sql<number>`SUM(CASE WHEN ${moderationActions.action} = 'delete' THEN 1 ELSE 0 END)`.mapWith(Number),
         channels: sql<number>`COUNT(DISTINCT ${moderationActions.channelUuid})`.mapWith(Number),
-        lastAt: sql<Date>`MAX(${moderationActions.occurredAt})`,
+        lastAt: latest(moderationActions.occurredAt),
       })
       .from(moderationActions)
       .where(and(...moderationConditions(filters)))

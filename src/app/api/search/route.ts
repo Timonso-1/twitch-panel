@@ -1,5 +1,5 @@
 import { NextResponse, type NextRequest } from "next/server";
-import { desc, like, or, sql } from "drizzle-orm";
+import { desc, ilike, or, sql } from "drizzle-orm";
 import { AuthorizationError, assertAuthenticated } from "@/lib/auth/guard";
 import { PERMISSIONS, hasPermission } from "@/lib/auth/permissions";
 import { db } from "@/lib/db";
@@ -41,7 +41,7 @@ export async function GET(request: NextRequest) {
       const rows = await db
         .select({ uuid: channels.uuid, name: channels.name, broadcasterId: channels.broadcasterId })
         .from(channels)
-        .where(or(like(channels.name, pattern), like(channels.broadcasterId, pattern)))
+        .where(or(ilike(channels.name, pattern), ilike(channels.broadcasterId, pattern)))
         .limit(LIMIT_PER_TYPE);
 
       results.push(
@@ -64,7 +64,7 @@ export async function GET(request: NextRequest) {
           messageCount: viewers.messageCount,
         })
         .from(viewers)
-        .where(or(like(viewers.userName, pattern), like(viewers.displayName, pattern), like(viewers.userId, pattern)))
+        .where(or(ilike(viewers.userName, pattern), ilike(viewers.displayName, pattern), ilike(viewers.userId, pattern)))
         // Aktive Chatter zuerst – die sind meist gemeint.
         .orderBy(desc(viewers.messageCount))
         .limit(LIMIT_PER_TYPE);

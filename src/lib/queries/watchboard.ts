@@ -1,6 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { adminViewerNotes, moderationActions, viewers } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import type { ResolvedRange } from "@/lib/range";
@@ -70,7 +71,7 @@ export async function getWatchboard(filters: WatchboardFilters): Promise<Watchbo
           Number,
         ),
         warning: sql<number>`SUM(CASE WHEN ${adminViewerNotes.severity} = 'warning' THEN 1 ELSE 0 END)`.mapWith(Number),
-        latestAt: sql<Date | null>`MAX(${adminViewerNotes.createdAt})`,
+        latestAt: latest(adminViewerNotes.createdAt),
       })
       .from(adminViewerNotes)
       .groupBy(adminViewerNotes.viewerUserId),
@@ -81,7 +82,7 @@ export async function getWatchboard(filters: WatchboardFilters): Promise<Watchbo
         total: sql<number>`COUNT(*)`.mapWith(Number),
         bans: sql<number>`SUM(CASE WHEN ${moderationActions.action} = 'ban' THEN 1 ELSE 0 END)`.mapWith(Number),
         timeouts: sql<number>`SUM(CASE WHEN ${moderationActions.action} = 'timeout' THEN 1 ELSE 0 END)`.mapWith(Number),
-        lastAt: sql<Date | null>`MAX(${moderationActions.occurredAt})`,
+        lastAt: latest(moderationActions.occurredAt),
       })
       .from(moderationActions)
       .where(and(isNotNull(moderationActions.targetUserId), inRange(moderationActions.occurredAt, filters.range)))

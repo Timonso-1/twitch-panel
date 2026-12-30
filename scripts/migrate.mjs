@@ -13,14 +13,12 @@
  * (dort gibt es weder tsx noch dotenv). Zugangsdaten kommen aus der Umgebung; eine
  * lokale .env wird nur geladen, wenn dotenv installiert ist.
  *
- * Eine Datei laeuft in einem Stueck und wird erst nach Erfolg vermerkt. DDL ist
- * in MySQL/MariaDB nicht transaktional: bricht eine Datei mittendrin ab, muss
- * sie von Hand bereinigt werden. Neue Migrationen deshalb idempotent schreiben
- * (`IF NOT EXISTS`, `IF EXISTS`).
+ * Jede Datei laeuft in einer Transaktion: Bricht sie ab, bleibt nichts Halbes
+ * zurueck und sie gilt weiter als offen.
  */
 import { readdir, readFile } from "node:fs/promises";
 import path from "node:path";
-import mysql from "mysql2/promise";
+import pg from "pg";
 
 try {
   await import("dotenv/config");
@@ -38,42 +36,37 @@ async function main() {
     if (!process.env[key]) throw new Error(`Umgebungsvariable ${key} fehlt.`);
   }
 
-  const connection = await mysql.createConnection({
+  const client = new pg.Client({
     host: process.env.DB_HOST,
-    port: Number(process.env.DB_PORT ?? 3306),
+    port: Number(process.env.DB_PORT ?? 5432),
     user: process.env.DB_USER,
     password: process.env.DB_PASSWORD ?? "",
     database: process.env.DB_NAME,
-    multipleStatements: true,
-    charset: "utf8mb4_unicode_ci",
   });
+  await client.connect();
 
   try {
-    const [tables] = await connection.query(
-      "SELECT COUNT(*) AS n FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = ?",
-      [LEDGER],
-    );
-    const ledgerExists = Number(tables[0]?.n) > 0;
+    const { rows: tables } = await client.query("SELECT to_regclass($1) IS NOT NULL AS present", [LEDGER]);
+    const ledgerExists = tables[0].present;
 
     if (!ledgerExists && !args.has("--status")) {
-      await connection.query(
-        `CREATE TABLE IF NOT EXISTS \`${LEDGER}\` (
-           \`name\` VARCHAR(190) NOT NULL,
-           \`applied_at\` DATETIME NOT NULL,
-           PRIMARY KEY (\`name\`)
-         ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4 COLLATE=utf8mb4_unicode_ci`,
+      await client.query(
+        `CREATE TABLE IF NOT EXISTS ${LEDGER} (
+           name       VARCHAR(190) PRIMARY KEY,
+           applied_at TIMESTAMPTZ  NOT NULL
+         )`,
       );
     }
 
     const files = (await readdir(SQL_DIR)).filter((f) => /^\d+_.+\.sql$/.test(f)).sort();
     const done = new Set();
     if (ledgerExists || !args.has("--status")) {
-      const [rows] = await connection.query(`SELECT name FROM \`${LEDGER}\``);
+      const { rows } = await client.query(`SELECT name FROM ${LEDGER}`);
       for (const row of rows) done.add(row.name);
     }
     const pending = files.filter((f) => !done.has(f));
 
-    console.log(`Datenbank: ${process.env.DB_NAME} @ ${process.env.DB_HOST}:${process.env.DB_PORT ?? 3306}`);
+    console.log(`Datenbank: ${process.env.DB_NAME} @ ${process.env.DB_HOST}:${process.env.DB_PORT ?? 5432}`);
     if (!ledgerExists) console.log("(noch keine Protokolltabelle - alle Dateien gelten als offen)");
     for (const f of files) console.log(`  ${done.has(f) ? "[x]" : "[ ]"} ${f}`);
 
@@ -81,7 +74,7 @@ async function main() {
 
     if (args.has("--baseline")) {
       for (const f of pending) {
-        await connection.query(`INSERT INTO \`${LEDGER}\` (name, applied_at) VALUES (?, NOW())`, [f]);
+        await client.query(`INSERT INTO ${LEDGER} (name, applied_at) VALUES ($1, NOW())`, [f]);
       }
       console.log(`${pending.length} Datei(en) als erledigt markiert, nichts ausgefuehrt.`);
       return;
@@ -94,12 +87,19 @@ async function main() {
 
     for (const f of pending) {
       process.stdout.write(`Spiele ${f} ein ... `);
-      await connection.query(await readFile(path.join(SQL_DIR, f), "utf8"));
-      await connection.query(`INSERT INTO \`${LEDGER}\` (name, applied_at) VALUES (?, NOW())`, [f]);
+      await client.query("BEGIN");
+      try {
+        await client.query(await readFile(path.join(SQL_DIR, f), "utf8"));
+        await client.query(`INSERT INTO ${LEDGER} (name, applied_at) VALUES ($1, NOW())`, [f]);
+        await client.query("COMMIT");
+      } catch (error) {
+        await client.query("ROLLBACK");
+        throw error;
+      }
       console.log("ok");
     }
   } finally {
-    await connection.end();
+    await client.end();
   }
 }
 

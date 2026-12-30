@@ -46,11 +46,15 @@ const SPAM = [
   "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", "!!!!! WIN A GIFT CARD !!!!! http://gift.example",
 ];
 
-type Row = (string | number | Date | null)[];
+type Row = (string | number | boolean | Date | null)[];
 
+/** Fuegt die Zeilen gebuendelt ein; `VALUES ?` wird durch die Platzhalter ersetzt. */
 async function insertChunks(sql: string, rows: Row[], size = 500): Promise<void> {
   for (let i = 0; i < rows.length; i += size) {
-    await pool.query(sql, [rows.slice(i, i + size)]);
+    const chunk = rows.slice(i, i + size);
+    let n = 0;
+    const placeholders = chunk.map((row) => `(${row.map(() => `$${++n}`).join(", ")})`).join(", ");
+    await pool.query(sql.replace("VALUES ?", `VALUES ${placeholders}`), chunk.flat());
   }
 }
 
@@ -60,8 +64,8 @@ async function main(): Promise<void> {
     throw new Error(`Abbruch: DB_HOST=${host}:${process.env.DB_PORT} sieht nicht nach der lokalen Docker-DB aus.`);
   }
 
-  const [existing] = await pool.query("SELECT COUNT(*) AS n FROM channels");
-  if (Number((existing as { n: number }[])[0]?.n) > 0) {
+  const existing = await pool.query("SELECT 1 FROM channels LIMIT 1");
+  if (existing.rows.length > 0) {
     throw new Error("Abbruch: `channels` ist nicht leer. Erst `docker compose down -v` ausfuehren.");
   }
 
@@ -71,7 +75,7 @@ async function main(): Promise<void> {
 
   await insertChunks(
     "INSERT INTO channels (uuid, broadcaster_id, name, active, created_at, updated_at) VALUES ?",
-    channels.map((c) => [c.uuid, c.id, c.name, 1, new Date(start), now]),
+    channels.map((c) => [c.uuid, c.id, c.name, true, new Date(start), now]),
   );
 
   const messages: Row[] = [];
@@ -104,8 +108,8 @@ async function main(): Promise<void> {
 
         messages.push([
           ch.uuid, ch.id, ch.name, chatter.id, chatter.name, chatter.name,
-          chatter.mod ? 1 : 0, chatter.sub ? 1 : 0, chatter.vip ? 1 : 0, 0, 0,
-          rand() < 0.03 ? 1 : 0, 0, null, null, null, bits, content, null, replyTo, messageId, at,
+          chatter.mod, chatter.sub, chatter.vip, false, false,
+          rand() < 0.03, false, null, null, null, bits, content, null, replyTo, messageId, at,
         ]);
 
         const s = stats.get(chatter.id);

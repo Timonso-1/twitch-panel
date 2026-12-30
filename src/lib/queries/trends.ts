@@ -1,13 +1,12 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, count, gte, lt, lte, sql } from "drizzle-orm";
-import type { MySqlColumn, MySqlTable } from "drizzle-orm/mysql-core";
+import type { PgColumn, PgTable } from "drizzle-orm/pg-core";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
+import { timeBucket } from "@/lib/db/sql";
 import { events, messages, moderationActions, viewers } from "@/lib/db/schema";
 import type { ResolvedRange } from "@/lib/range";
-
-const DAY_MS = 24 * 60 * 60 * 1000;
-const HOUR_MS = 60 * 60 * 1000;
 
 export interface TrendPoint {
   /** ISO-Zeitpunkt des Intervallbeginns. */
@@ -39,15 +38,6 @@ export interface TrendSummary {
   points: TrendPoint[];
 }
 
-function bucketKey(date: Date, hourly: boolean): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  if (!hourly) return `${year}-${month}-${day}`;
-
-  return `${year}-${month}-${day} ${String(date.getHours()).padStart(2, "0")}`;
-}
-
 /**
  * Füllt Intervalle ohne Datensätze auf und rechnet den kumulierten Bestand
  * hoch. `baseline` ist der Bestand vor Beginn des Zeitraums.
@@ -55,16 +45,9 @@ function bucketKey(date: Date, hourly: boolean): string {
 function buildSeries(rows: Array<{ bucket: string; total: number }>, range: ResolvedRange, baseline: number): TrendPoint[] {
   const map = new Map(rows.map((row) => [row.bucket, row.total]));
   const points: TrendPoint[] = [];
-  const step = range.hourly ? HOUR_MS : DAY_MS;
-
-  const start = new Date(range.start);
-  if (range.hourly) start.setMinutes(0, 0, 0);
-
   let running = baseline;
-  const limit = range.end.getTime();
 
-  for (let time = start.getTime(); time <= limit; time += step) {
-    const date = new Date(time);
+  for (const date of bucketStarts(range.start, range.end, range.hourly)) {
     const value = map.get(bucketKey(date, range.hourly)) ?? 0;
     running += value;
 
@@ -87,19 +70,19 @@ function cachedTableCount(cacheKey: string, run: () => Promise<number>) {
  */
 async function buildTrend(
   cacheKey: string,
-  table: MySqlTable,
-  column: MySqlColumn,
+  table: PgTable,
+  column: PgColumn,
   range: ResolvedRange,
 ): Promise<TrendSummary> {
   const { start, end, previousStart } = range;
-  const format = range.hourly ? "%Y-%m-%d %H" : "%Y-%m-%d";
-  const grouping = sql`DATE_FORMAT(${column}, ${format})`;
+  const format = range.hourly ? "YYYY-MM-DD HH24" : "YYYY-MM-DD";
+  const grouping = timeBucket(column, format);
   const inCurrentRange = and(gte(column, start), lte(column, end));
 
   const [rows, previousRow, total, baselineRow, priorSample] = await Promise.all([
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${column}, ${format})`,
+        bucket: timeBucket(column, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(table)

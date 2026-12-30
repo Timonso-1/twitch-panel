@@ -1,6 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { events } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import type { ResolvedRange } from "@/lib/range";
@@ -64,7 +65,7 @@ export async function getRaidReport(range: ResolvedRange, channelUuids?: string[
       raids: sql<number>`COUNT(*)`.mapWith(Number),
       // viewer_count kann fehlen, wenn Twitch die Zahl nicht mitgeliefert hat.
       viewers: sql<number>`COALESCE(SUM(${events.viewerCount}), 0)`.mapWith(Number),
-      lastRaidAt: sql<Date>`MAX(${events.occurredAt})`,
+      lastRaidAt: latest(events.occurredAt),
     })
     .from(events)
     .where(where)

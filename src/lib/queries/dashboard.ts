@@ -1,8 +1,10 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, count, desc, eq, gte, inArray, lt, lte, sql, type SQL } from "drizzle-orm";
-import type { MySqlColumn } from "drizzle-orm/mysql-core";
+import type { PgColumn } from "drizzle-orm/pg-core";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
+import { timeBucket } from "@/lib/db/sql";
 import { channels, events, messages, moderationActions, viewers } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import type { ResolvedRange } from "@/lib/range";
@@ -25,7 +27,7 @@ export interface DashboardStats {
   comparable: boolean;
 }
 
-function previousPeriod(column: MySqlColumn, range: ResolvedRange): SQL {
+function previousPeriod(column: PgColumn, range: ResolvedRange): SQL {
   return and(gte(column, range.previousStart), lt(column, range.start))!;
 }
 
@@ -137,35 +139,35 @@ export interface ActivityPoint {
  */
 export async function getActivityTimeline(range: ResolvedRange): Promise<ActivityPoint[]> {
   const hourly = range.hourly;
-  const format = hourly ? "%Y-%m-%d %H:00:00" : "%Y-%m-%d 00:00:00";
+  const format = hourly ? "YYYY-MM-DD HH24" : "YYYY-MM-DD";
 
   const [messageRows, eventRows, moderationRows] = await Promise.all([
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${messages.receivedAt}, ${format})`,
+        bucket: timeBucket(messages.receivedAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(messages)
       .where(inRange(messages.receivedAt, range))
-      .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, ${format})`),
+      .groupBy(timeBucket(messages.receivedAt, format)),
 
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${events.occurredAt}, ${format})`,
+        bucket: timeBucket(events.occurredAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(events)
       .where(inRange(events.occurredAt, range))
-      .groupBy(sql`DATE_FORMAT(${events.occurredAt}, ${format})`),
+      .groupBy(timeBucket(events.occurredAt, format)),
 
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${moderationActions.occurredAt}, ${format})`,
+        bucket: timeBucket(moderationActions.occurredAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(moderationActions)
       .where(inRange(moderationActions.occurredAt, range))
-      .groupBy(sql`DATE_FORMAT(${moderationActions.occurredAt}, ${format})`),
+      .groupBy(timeBucket(moderationActions.occurredAt, format)),
   ]);
 
   const messageMap = new Map(messageRows.map((row) => [row.bucket, row.total]));
@@ -173,17 +175,9 @@ export async function getActivityTimeline(range: ResolvedRange): Promise<Activit
   const moderationMap = new Map(moderationRows.map((row) => [row.bucket, row.total]));
 
   const points: ActivityPoint[] = [];
-  const stepMs = hourly ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
 
-  const start = new Date(range.start);
-  if (hourly) start.setMinutes(0, 0, 0);
-  else start.setHours(0, 0, 0, 0);
-
-  for (let time = start.getTime(); time <= range.end.getTime(); time += stepMs) {
-    const date = new Date(time);
-    const key = hourly
-      ? `${formatSqlDate(date)} ${String(date.getHours()).padStart(2, "0")}:00:00`
-      : `${formatSqlDate(date)} 00:00:00`;
+  for (const date of bucketStarts(range.start, range.end, hourly)) {
+    const key = bucketKey(date, hourly);
 
     points.push({
       bucket: date.toISOString(),
@@ -194,13 +188,6 @@ export async function getActivityTimeline(range: ResolvedRange): Promise<Activit
   }
 
   return points;
-}
-
-function formatSqlDate(date: Date): string {
-  const year = date.getFullYear();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  return `${year}-${month}-${day}`;
 }
 
 export interface ChannelActivity {

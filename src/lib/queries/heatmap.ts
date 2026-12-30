@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { localHour, localWeekday } from "@/lib/db/sql";
 import { messages, moderationActions } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import { buildHeatmap, type HeatmapCell, type HeatmapGrid } from "@/lib/analytics/heatmap";
@@ -10,7 +11,7 @@ import type { ResolvedRange } from "@/lib/range";
 /**
  * Aktivität nach Wochentag und Stunde.
  *
- * Die Gruppierung übernimmt MySQL: `WEEKDAY()` liefert 0 für Montag, was der
+ * Die Gruppierung übernimmt die Datenbank; 0 steht für Montag, was der
  * Reihenfolge in `analytics/heatmap.ts` entspricht. Das Auffüllen des Rasters
  * passiert dort und nicht hier – so bleibt die Rechnung ohne Datenbank prüfbar.
  */
@@ -34,13 +35,13 @@ async function loadCells(filters: HeatmapFilters): Promise<HeatmapCell[]> {
 
   const rows = await db
     .select({
-      weekday: sql<number>`WEEKDAY(${column})`.mapWith(Number),
-      hour: sql<number>`HOUR(${column})`.mapWith(Number),
+      weekday: localWeekday(column),
+      hour: localHour(column),
       total: sql<number>`COUNT(*)`.mapWith(Number),
     })
     .from(table)
     .where(and(...conditions))
-    .groupBy(sql`WEEKDAY(${column})`, sql`HOUR(${column})`);
+    .groupBy(localWeekday(column), localHour(column));
 
   return rows;
 }

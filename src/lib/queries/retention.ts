@@ -1,7 +1,9 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, count, eq, gte, lte, sql } from "drizzle-orm";
+import type { PgColumn } from "drizzle-orm/pg-core";
 import { db } from "@/lib/db";
+import { localTime } from "@/lib/db/sql";
 import { messages, viewers } from "@/lib/db/schema";
 import {
   buildRetentionTable,
@@ -27,9 +29,12 @@ export const MAX_COHORT_WEEKS = 12;
 export const DEFAULT_COHORT_WEEKS = 8;
 
 /** Montag der Woche, in die `column` fällt – als `YYYY-MM-DD`. */
-function weekStart(column: ReturnType<typeof sql>) {
-  return sql<string>`DATE(DATE_SUB(${column}, INTERVAL WEEKDAY(${column}) DAY))`;
+function weekStart(column: PgColumn) {
+  return sql<string>`to_char(date_trunc('week', ${localTime(column)}), 'YYYY-MM-DD')`;
 }
+
+/** Ganze Wochen zwischen erster Nachricht und Nachricht, nach Kalendertagen. */
+const weekOffset = sql<number>`FLOOR((${localTime(messages.receivedAt)}::date - ${localTime(viewers.firstSeenAt)}::date) / 7.0)`;
 
 export interface RetentionSummary {
   table: RetentionTable;
@@ -51,7 +56,7 @@ async function loadRetention(weeks: number): Promise<RetentionSummary> {
 
   const end = new Date();
 
-  const firstSeenWeek = weekStart(sql`${viewers.firstSeenAt}`);
+  const firstSeenWeek = weekStart(viewers.firstSeenAt);
 
   const [sizeRows, activityRows] = await Promise.all([
     db
@@ -65,7 +70,7 @@ async function loadRetention(weeks: number): Promise<RetentionSummary> {
     db
       .select({
         cohort: firstSeenWeek,
-        offset: sql<number>`FLOOR(DATEDIFF(${messages.receivedAt}, ${viewers.firstSeenAt}) / 7)`.mapWith(Number),
+        offset: weekOffset.mapWith(Number),
         viewers: sql<number>`COUNT(DISTINCT ${messages.userId})`.mapWith(Number),
       })
       .from(messages)
@@ -78,7 +83,7 @@ async function loadRetention(weeks: number): Promise<RetentionSummary> {
           lte(messages.receivedAt, end),
         ),
       )
-      .groupBy(firstSeenWeek, sql`FLOOR(DATEDIFF(${messages.receivedAt}, ${viewers.firstSeenAt}) / 7)`),
+      .groupBy(firstSeenWeek, weekOffset),
   ]);
 
   const sizes: CohortSize[] = sizeRows.map((row) => ({ cohort: row.cohort, viewers: row.viewers }));

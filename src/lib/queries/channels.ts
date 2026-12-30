@@ -1,7 +1,9 @@
 import "server-only";
 import { unstable_cache } from "next/cache";
-import { and, count, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, ilike, or, sql, type SQL } from "drizzle-orm";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
+import { latest, localHour, timeBucket } from "@/lib/db/sql";
 import { buildChannelFilterOptions, type ChannelFilterOption } from "@/lib/channel-filter";
 import { channels, events, messages, moderationActions } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
@@ -33,7 +35,7 @@ export async function listChannels(filters: ChannelListFilters): Promise<{
 
   if (filters.search) {
     const pattern = `%${filters.search}%`;
-    const searchCondition = or(like(channels.name, pattern), like(channels.broadcasterId, pattern));
+    const searchCondition = or(ilike(channels.name, pattern), ilike(channels.broadcasterId, pattern));
     if (searchCondition) conditions.push(searchCondition);
   }
 
@@ -110,7 +112,7 @@ export async function getChannelDetail(uuid: string): Promise<ChannelDetail | nu
       .select({
         messageCount: count(),
         uniqueChatters: sql<number>`COUNT(DISTINCT ${messages.userId})`.mapWith(Number),
-        lastMessageAt: sql<Date | null>`MAX(${messages.receivedAt})`,
+        lastMessageAt: latest(messages.receivedAt),
       })
       .from(messages)
       .where(eq(messages.channelUuid, uuid)),
@@ -143,35 +145,35 @@ export interface ChannelActivityPoint {
 
 /** Verlauf eines Channels, Lücken aufgefüllt. */
 export async function getChannelActivity(uuid: string, range: ResolvedRange): Promise<ChannelActivityPoint[]> {
-  const format = range.hourly ? "%Y-%m-%d %H" : "%Y-%m-%d";
+  const format = range.hourly ? "YYYY-MM-DD HH24" : "YYYY-MM-DD";
 
   const [messageRows, eventRows, moderationRows] = await Promise.all([
     db
       .select({
-        day: sql<string>`DATE_FORMAT(${messages.receivedAt}, ${format})`,
+        day: timeBucket(messages.receivedAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(messages)
       .where(and(eq(messages.channelUuid, uuid), inRange(messages.receivedAt, range)))
-      .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, ${format})`),
+      .groupBy(timeBucket(messages.receivedAt, format)),
 
     db
       .select({
-        day: sql<string>`DATE_FORMAT(${events.occurredAt}, ${format})`,
+        day: timeBucket(events.occurredAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(events)
       .where(and(eq(events.channelUuid, uuid), inRange(events.occurredAt, range)))
-      .groupBy(sql`DATE_FORMAT(${events.occurredAt}, ${format})`),
+      .groupBy(timeBucket(events.occurredAt, format)),
 
     db
       .select({
-        day: sql<string>`DATE_FORMAT(${moderationActions.occurredAt}, ${format})`,
+        day: timeBucket(moderationActions.occurredAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(moderationActions)
       .where(and(eq(moderationActions.channelUuid, uuid), inRange(moderationActions.occurredAt, range)))
-      .groupBy(sql`DATE_FORMAT(${moderationActions.occurredAt}, ${format})`),
+      .groupBy(timeBucket(moderationActions.occurredAt, format)),
   ]);
 
   const messageMap = new Map(messageRows.map((row) => [row.day, row.total]));
@@ -179,15 +181,9 @@ export async function getChannelActivity(uuid: string, range: ResolvedRange): Pr
   const moderationMap = new Map(moderationRows.map((row) => [row.day, row.total]));
 
   const points: ChannelActivityPoint[] = [];
-  const step = range.hourly ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
 
-  const start = new Date(range.start);
-  if (range.hourly) start.setMinutes(0, 0, 0);
-
-  for (let time = start.getTime(); time <= range.end.getTime(); time += step) {
-    const date = new Date(time);
-    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    const key = range.hourly ? `${day} ${String(date.getHours()).padStart(2, "0")}` : day;
+  for (const date of bucketStarts(range.start, range.end, range.hourly)) {
+    const key = bucketKey(date, range.hourly);
 
     points.push({
       bucket: date.toISOString(),
@@ -261,12 +257,12 @@ export async function getChannelModerationBreakdown(uuid: string, range: Resolve
 export async function getChannelHourDistribution(uuid: string): Promise<Array<{ hour: number; messages: number }>> {
   const rows = await db
     .select({
-      hour: sql<number>`HOUR(${messages.receivedAt})`.mapWith(Number),
+      hour: localHour(messages.receivedAt),
       total: sql<number>`COUNT(*)`.mapWith(Number),
     })
     .from(messages)
     .where(eq(messages.channelUuid, uuid))
-    .groupBy(sql`HOUR(${messages.receivedAt})`);
+    .groupBy(localHour(messages.receivedAt));
 
   const map = new Map(rows.map((row) => [row.hour, row.total]));
   return Array.from({ length: 24 }, (_, hour) => ({ hour, messages: map.get(hour) ?? 0 }));
@@ -322,7 +318,7 @@ async function registeredChannelNames(): Promise<Map<string, string>> {
  * Twitch-ID, inklusive gelöschter Channels.
  *
  * Zwei schlanke Abfragen: `MAX(id) GROUP BY channel_uuid` läuft über die
- * vorhandenen Channel-Indizes (EXPLAIN: "Using index for group-by"), danach
+ * vorhandenen Channel-Indizes per Index-Only-Scan, danach
  * werden nur die so bestimmten jüngsten Zeilen über den Primärschlüssel geholt.
  * Damit gilt je UUID der aktuellste aufgezeichnete Name.
  */

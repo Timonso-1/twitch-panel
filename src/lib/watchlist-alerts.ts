@@ -158,7 +158,10 @@ async function recordDelivery(
         createdAt: now,
       })
       // Der eindeutige Schlüssel aus Ziel und Nachricht verhindert Doppelmeldungen.
-      .onDuplicateKeyUpdate({ set: { status: result.ok ? "sent" : "failed", error: result.error ?? null } });
+      .onConflictDoUpdate({
+        target: [adminAlertDeliveries.targetId, adminAlertDeliveries.messageRowId],
+        set: { status: result.ok ? "sent" : "failed", error: result.error ?? null },
+      });
   } catch (error) {
     console.error("[watchlist-alerts] Protokolleintrag fehlgeschlagen:", error);
   }

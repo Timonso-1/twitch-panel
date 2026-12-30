@@ -6,7 +6,7 @@
  * Spitzenwerte passieren hier und sind damit ohne Datenbank prüfbar.
  */
 
-/** Wochentage in der Reihenfolge, die MySQLs WEEKDAY() liefert (0 = Montag). */
+/** Wochentage ab Montag, passend zu `localWeekday` (0 = Montag). */
 export const WEEKDAYS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"] as const;
 
 export const HOURS_PER_DAY = 24;

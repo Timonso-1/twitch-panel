@@ -1,5 +1,6 @@
 import "server-only";
 import { and, desc, eq, gte, inArray, isNotNull, lte, ne, sql } from "drizzle-orm";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
 import { messages } from "@/lib/db/schema";
 import type { ResolvedRange } from "@/lib/range";
@@ -178,11 +179,6 @@ export async function getEmoteTimeline(
   const rows = await scanEmoteMessages({ ...filters, range });
   const buckets = new Map<string, number>();
 
-  const keyOf = (date: Date) => {
-    const day = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    return range.hourly ? `${day} ${String(date.getHours()).padStart(2, "0")}` : day;
-  };
-
   for (const row of rows) {
     const parsed = parseEmotes(row.emotes, row.content);
     const uses = filters.emoteId
@@ -191,22 +187,14 @@ export async function getEmoteTimeline(
 
     if (uses === 0) continue;
 
-    const key = keyOf(row.receivedAt);
+    const key = bucketKey(row.receivedAt, range.hourly);
     buckets.set(key, (buckets.get(key) ?? 0) + uses);
   }
 
-  const points: EmoteTimelinePoint[] = [];
-  const step = range.hourly ? 60 * 60 * 1000 : 24 * 60 * 60 * 1000;
-
-  const start = new Date(range.start);
-  if (range.hourly) start.setMinutes(0, 0, 0);
-
-  for (let time = start.getTime(); time <= range.end.getTime(); time += step) {
-    const date = new Date(time);
-    points.push({ bucket: date.toISOString(), uses: buckets.get(keyOf(date)) ?? 0 });
-  }
-
-  return points;
+  return bucketStarts(range.start, range.end, range.hourly).map((date) => ({
+    bucket: date.toISOString(),
+    uses: buckets.get(bucketKey(date, range.hourly)) ?? 0,
+  }));
 }
 
 export interface ViewerEmoteSummary {

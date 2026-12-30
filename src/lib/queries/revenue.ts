@@ -1,6 +1,7 @@
 import "server-only";
 import { and, count, desc, gt, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { timeBucket } from "@/lib/db/sql";
 import { events, messages } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import { normalizeSubTier, type SubTier } from "@/lib/twitch";
@@ -70,7 +71,7 @@ export async function getRevenueReport(range: ResolvedRange, channelUuids?: stri
   const eventWhere = and(...eventFilters(range, channelUuids));
   const messageWhere = and(...messageFilters(range, channelUuids));
 
-  const format = range.hourly ? "%Y-%m-%d %H:00:00" : "%Y-%m-%d";
+  const format = range.hourly ? "YYYY-MM-DD HH24:00:00" : "YYYY-MM-DD";
 
   const [subRow, tierRows, bitRow, gifterRows, cheererRows, subTimeline, bitTimeline] = await Promise.all([
     db
@@ -130,21 +131,21 @@ export async function getRevenueReport(range: ResolvedRange, channelUuids?: stri
 
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${events.occurredAt}, ${format})`,
+        bucket: timeBucket(events.occurredAt, format),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(events)
       .where(and(eventWhere, inArray(events.eventType, SUB_EVENT_TYPES)))
-      .groupBy(sql`DATE_FORMAT(${events.occurredAt}, ${format})`),
+      .groupBy(timeBucket(events.occurredAt, format)),
 
     db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${messages.receivedAt}, ${format})`,
+        bucket: timeBucket(messages.receivedAt, format),
         total: sql<number>`SUM(${messages.bits})`.mapWith(Number),
       })
       .from(messages)
       .where(and(messageWhere, gt(messages.bits, 0)))
-      .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, ${format})`),
+      .groupBy(timeBucket(messages.receivedAt, format)),
   ]);
 
   // Twitch liefert die Stufe als Rohwert (1000/2000/3000/Prime); mehrere

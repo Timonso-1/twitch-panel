@@ -1,16 +1,5 @@
-import {
-  bigint,
-  boolean,
-  char,
-  datetime,
-  index,
-  int,
-  mysqlTable,
-  primaryKey,
-  text,
-  uniqueIndex,
-  varchar,
-} from "drizzle-orm/mysql-core";
+import { bigint, boolean, char, index, integer, pgTable, primaryKey, text, uniqueIndex, varchar } from "drizzle-orm/pg-core";
+import { timestamptz } from "./columns";
 
 /**
  * Bestehende Twitch-Tabellen.
@@ -18,15 +7,15 @@ import {
  * ausschliesslich gelesen bzw. (bei channels) gepflegt.
  */
 
-export const channels = mysqlTable(
+export const channels = pgTable(
   "channels",
   {
     uuid: char("uuid", { length: 36 }).notNull(),
     broadcasterId: varchar("broadcaster_id", { length: 32 }).notNull(),
     name: varchar("name", { length: 64 }).notNull(),
     active: boolean("active").notNull().default(true),
-    createdAt: datetime("created_at").notNull(),
-    updatedAt: datetime("updated_at").notNull(),
+    createdAt: timestamptz("created_at").notNull(),
+    updatedAt: timestamptz("updated_at").notNull(),
     createdByUuid: char("created_by_uuid", { length: 36 }),
     createdByName: varchar("created_by_name", { length: 64 }),
   },
@@ -38,10 +27,10 @@ export const channels = mysqlTable(
   ],
 );
 
-export const events = mysqlTable(
+export const events = pgTable(
   "events",
   {
-    id: bigint("id", { mode: "number" }).autoincrement().notNull(),
+    id: bigint("id", { mode: "number" }).generatedByDefaultAsIdentity().notNull(),
     channelUuid: char("channel_uuid", { length: 36 }).notNull(),
     channelId: varchar("channel_id", { length: 32 }).notNull(),
     channelName: varchar("channel_name", { length: 64 }).notNull(),
@@ -50,11 +39,11 @@ export const events = mysqlTable(
     userName: varchar("user_name", { length: 64 }),
     giftedByName: varchar("gifted_by_name", { length: 64 }),
     subTier: varchar("sub_tier", { length: 16 }),
-    months: int("months"),
-    giftCount: int("gift_count"),
-    viewerCount: int("viewer_count"),
+    months: integer("months"),
+    giftCount: integer("gift_count"),
+    viewerCount: integer("viewer_count"),
     message: text("message"),
-    occurredAt: datetime("occurred_at").notNull(),
+    occurredAt: timestamptz("occurred_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.id] }),
@@ -65,10 +54,10 @@ export const events = mysqlTable(
   ],
 );
 
-export const messages = mysqlTable(
+export const messages = pgTable(
   "messages",
   {
-    id: bigint("id", { mode: "number" }).autoincrement().notNull(),
+    id: bigint("id", { mode: "number" }).generatedByDefaultAsIdentity().notNull(),
     channelUuid: char("channel_uuid", { length: 36 }).notNull(),
     channelId: varchar("channel_id", { length: 32 }).notNull(),
     channelName: varchar("channel_name", { length: 64 }).notNull(),
@@ -82,15 +71,15 @@ export const messages = mysqlTable(
     isTurbo: boolean("is_turbo").notNull().default(false),
     isFirstMessage: boolean("is_first_message").notNull().default(false),
     isAction: boolean("is_action").notNull().default(false),
-    badges: varchar("badges", { length: 512 }),
-    badgeInfo: varchar("badge_info", { length: 255 }),
+    badges: text("badges"),
+    badgeInfo: text("badge_info"),
     color: varchar("color", { length: 16 }),
-    bits: int("bits").notNull().default(0),
+    bits: integer("bits").notNull().default(0),
     content: text("content").notNull(),
     emotes: text("emotes"),
     replyToMessageId: varchar("reply_to_message_id", { length: 64 }),
     messageId: varchar("message_id", { length: 64 }).notNull(),
-    receivedAt: datetime("received_at").notNull(),
+    receivedAt: timestamptz("received_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.id] }),
@@ -101,21 +90,21 @@ export const messages = mysqlTable(
   ],
 );
 
-export const moderationActions = mysqlTable(
+export const moderationActions = pgTable(
   "moderation_actions",
   {
-    id: bigint("id", { mode: "number" }).autoincrement().notNull(),
+    id: bigint("id", { mode: "number" }).generatedByDefaultAsIdentity().notNull(),
     channelUuid: char("channel_uuid", { length: 36 }).notNull(),
     channelId: varchar("channel_id", { length: 32 }).notNull(),
     channelName: varchar("channel_name", { length: 64 }).notNull(),
     action: varchar("action", { length: 16 }).notNull(),
     targetUserId: varchar("target_user_id", { length: 32 }),
     targetUserName: varchar("target_user_name", { length: 64 }),
-    durationSeconds: int("duration_seconds"),
+    durationSeconds: integer("duration_seconds"),
     reason: varchar("reason", { length: 500 }),
     deletedMessageId: varchar("deleted_message_id", { length: 64 }),
     deletedMessageContent: text("deleted_message_content"),
-    occurredAt: datetime("occurred_at").notNull(),
+    occurredAt: timestamptz("occurred_at").notNull(),
   },
   (table) => [
     primaryKey({ columns: [table.id] }),
@@ -127,14 +116,14 @@ export const moderationActions = mysqlTable(
 );
 
 /** Twitch-Zuschauer (NICHT die Panel-Accounts, siehe schema/auth.ts). */
-export const viewers = mysqlTable(
+export const viewers = pgTable(
   "users",
   {
     userId: varchar("user_id", { length: 32 }).notNull(),
     userName: varchar("user_name", { length: 64 }).notNull(),
     displayName: varchar("display_name", { length: 64 }),
-    firstSeenAt: datetime("first_seen_at").notNull(),
-    lastSeenAt: datetime("last_seen_at").notNull(),
+    firstSeenAt: timestamptz("first_seen_at").notNull(),
+    lastSeenAt: timestamptz("last_seen_at").notNull(),
     messageCount: bigint("message_count", { mode: "number" }).notNull().default(0),
   },
   (table) => [

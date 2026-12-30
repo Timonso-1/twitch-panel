@@ -42,7 +42,7 @@ export async function setWatchHitStatusAction(formData: FormData): Promise<void>
     await db
       .insert(adminAlertTriage)
       .values({ messageId, ...values })
-      .onDuplicateKeyUpdate({ set: values });
+      .onConflictDoUpdate({ target: adminAlertTriage.messageId, set: values });
   }
 
   await writeAudit({

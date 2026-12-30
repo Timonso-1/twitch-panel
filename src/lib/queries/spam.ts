@@ -2,6 +2,7 @@ import "server-only";
 import { unstable_cache } from "next/cache";
 import { and, desc, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { adminViewerFlags, messages } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import { MIN_MESSAGES_FOR_ASSESSMENT, assessSpam, type SpamAssessment, type SpamSignals } from "@/lib/spam";
@@ -29,7 +30,7 @@ const DISTINCT_RATIO_CUTOFF = 0.7;
  * Link-Erkennung in SQL.
  *
  * Muss zur Liste in `lib/spam.ts` passen. Bewusst als eigene Konstante und
- * nicht aus dem JavaScript-Muster abgeleitet: MySQL und JavaScript schreiben
+ * nicht aus dem JavaScript-Muster abgeleitet: PostgreSQL und JavaScript schreiben
  * reguläre Ausdrücke unterschiedlich, eine automatische Umwandlung wäre
  * fehleranfälliger als zwei bewusst gepflegte Muster.
  */
@@ -98,17 +99,17 @@ async function loadSpamSuspects(filters: SpamFilters): Promise<SpamEntry[]> {
       userName: messages.userName,
       displayName: sql<string | null>`MAX(${messages.displayName})`,
       total: sql<number>`COUNT(*)`.mapWith(Number),
-      distinctContents: sql<number>`COUNT(DISTINCT ${messages.content})`.mapWith(Number),
+      distinctContents: sql<number>`COUNT(DISTINCT LOWER(${messages.content}))`.mapWith(Number),
       channels: sql<number>`COUNT(DISTINCT ${messages.channelUuid})`.mapWith(Number),
-      firstMessages: sql<number>`COALESCE(SUM(${messages.isFirstMessage}), 0)`.mapWith(Number),
-      withLink: sql<number>`COALESCE(SUM(${messages.content} REGEXP ${SQL_LINK_PATTERN}), 0)`.mapWith(Number),
-      lastSeenAt: sql<Date>`MAX(${messages.receivedAt})`,
+      firstMessages: sql<number>`COALESCE(SUM(CASE WHEN ${messages.isFirstMessage} THEN 1 ELSE 0 END), 0)`.mapWith(Number),
+      withLink: sql<number>`COALESCE(SUM(CASE WHEN ${messages.content} ~* ${SQL_LINK_PATTERN} THEN 1 ELSE 0 END), 0)`.mapWith(Number),
+      lastSeenAt: latest(messages.receivedAt),
     })
     .from(messages)
     .where(where)
     .groupBy(messages.userId, messages.userName)
     .having(
-      sql`COUNT(*) >= ${MIN_MESSAGES_FOR_ASSESSMENT} AND COUNT(DISTINCT ${messages.content}) <= COUNT(*) * ${DISTINCT_RATIO_CUTOFF}`,
+      sql`COUNT(*) >= ${MIN_MESSAGES_FOR_ASSESSMENT} AND COUNT(DISTINCT LOWER(${messages.content})) <= COUNT(*) * ${DISTINCT_RATIO_CUTOFF}::numeric`,
     )
     .orderBy(desc(sql`COUNT(*)`))
     .limit(MAX_CANDIDATES);
@@ -118,17 +119,14 @@ async function loadSpamSuspects(filters: SpamFilters): Promise<SpamEntry[]> {
   const userIds = candidates.map((row) => row.userId);
 
   const [gapRows, spreadRows, sampleRows, flagRows] = await Promise.all([
-    // Kürzester Abstand zweier Nachrichten je Konto. LAG() gibt es in MySQL 8
-    // und MariaDB 10.2+; ein Selbst-Join über dieselbe Datenmenge wäre um ein
-    // Vielfaches teurer.
+    // Kürzester Abstand zweier Nachrichten je Konto. Ein Selbst-Join statt LAG()
+    // wäre um ein Vielfaches teurer.
     db.execute(
       sql`SELECT user_id, MIN(gap) AS min_gap FROM (
             SELECT ${messages.userId} AS user_id,
-                   TIMESTAMPDIFF(
-                     SECOND,
-                     LAG(${messages.receivedAt}) OVER (PARTITION BY ${messages.userId} ORDER BY ${messages.receivedAt}),
-                     ${messages.receivedAt}
-                   ) AS gap
+                   FLOOR(EXTRACT(EPOCH FROM ${messages.receivedAt}
+                     - LAG(${messages.receivedAt}) OVER (PARTITION BY ${messages.userId} ORDER BY ${messages.receivedAt})
+                   )) AS gap
             FROM ${messages}
             WHERE ${where} AND ${inArray(messages.userId, userIds)}
           ) AS gaps
@@ -143,7 +141,7 @@ async function loadSpamSuspects(filters: SpamFilters): Promise<SpamEntry[]> {
                    COUNT(DISTINCT ${messages.channelUuid}) AS channel_count
             FROM ${messages}
             WHERE ${where} AND ${inArray(messages.userId, userIds)}
-            GROUP BY ${messages.userId}, ${messages.content}
+            GROUP BY ${messages.userId}, LOWER(${messages.content})
           ) AS spread
           GROUP BY user_id`,
     ),
@@ -207,19 +205,12 @@ async function loadSpamSuspects(filters: SpamFilters): Promise<SpamEntry[]> {
   return entries.sort((a, b) => b.assessment.score - a.assessment.score).slice(0, filters.limit);
 }
 
-/**
- * `db.execute` liefert bei mysql2 ein Tupel aus Zeilen und Feldbeschreibung.
- * Die Umwandlung liegt hier, damit die Abfragen oben lesbar bleiben.
- */
-function resultRows(result: unknown): Array<Record<string, unknown>> {
-  const rows = Array.isArray(result) ? result[0] : result;
-  return Array.isArray(rows) ? (rows as Array<Record<string, unknown>>) : [];
-}
+type RawResult = { rows: Array<Record<string, unknown>> };
 
-function toNumberMap(result: unknown, keyField: string, valueField: string): Map<string, number> {
+function toNumberMap(result: RawResult, keyField: string, valueField: string): Map<string, number> {
   const map = new Map<string, number>();
 
-  for (const row of resultRows(result)) {
+  for (const row of result.rows) {
     const key = row[keyField];
     const value = Number(row[valueField]);
     if (typeof key === "string" && Number.isFinite(value)) map.set(key, value);
@@ -228,10 +219,10 @@ function toNumberMap(result: unknown, keyField: string, valueField: string): Map
   return map;
 }
 
-function toStringMap(result: unknown, keyField: string, valueField: string): Map<string, string> {
+function toStringMap(result: RawResult, keyField: string, valueField: string): Map<string, string> {
   const map = new Map<string, string>();
 
-  for (const row of resultRows(result)) {
+  for (const row of result.rows) {
     const key = row[keyField];
     const value = row[valueField];
     if (typeof key === "string" && typeof value === "string") map.set(key, value);

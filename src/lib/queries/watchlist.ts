@@ -1,9 +1,10 @@
 import "server-only";
-import { and, count, desc, eq, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, inArray, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
 import { adminAlertTriage, adminWatchTerms, messages } from "@/lib/db/schema";
 import { normalizeTriageStatus, type TriageStatus } from "@/lib/alert-triage";
 import { inRange } from "@/lib/queries/range-filter";
+import { watchTermCondition, watchTermsCondition } from "@/lib/queries/watch-term-condition";
 import type { ResolvedRange } from "@/lib/range";
 import { buildTermPattern, findMatches, type TermMatch, type WatchTermLike } from "@/lib/watchlist";
 
@@ -57,28 +58,6 @@ export async function getActiveWatchTerms(): Promise<WatchTermLike[]> {
   return rows;
 }
 
-/**
- * Baut die SQL-Bedingung, die alle Nachrichten mit möglichen Treffern findet.
- *
- * Die Vorauswahl passiert absichtlich grob über LIKE – reguläre Ausdrücke
- * lassen sich in MySQL nicht indizieren. Die genaue Prüfung erfolgt danach
- * in JavaScript, sodass Wortgrenzen und Muster korrekt greifen.
- */
-function buildTermCondition(terms: WatchTermLike[]): SQL | undefined {
-  const conditions: SQL[] = [];
-
-  for (const term of terms) {
-    if (term.matchType === "regex") {
-      // MySQL kann REGEXP – das übernimmt hier die Vorauswahl.
-      conditions.push(sql`${messages.content} REGEXP ${term.term}`);
-    } else {
-      conditions.push(like(messages.content, `%${term.term}%`));
-    }
-  }
-
-  return conditions.length > 0 ? or(...conditions) : undefined;
-}
-
 export interface WatchHit {
   id: number;
   channelUuid: string;
@@ -126,7 +105,7 @@ export async function findWatchHits(
 
   const conditions: SQL[] = [];
 
-  const termCondition = buildTermCondition(relevant);
+  const termCondition = await watchTermsCondition(relevant);
   if (termCondition) conditions.push(termCondition);
   if (filters.channelUuids?.length) conditions.push(inArray(messages.channelUuid, filters.channelUuids));
 
@@ -218,13 +197,10 @@ export async function getTermStats(terms: WatchTermLike[], range: ResolvedRange)
   const selection: Record<string, SQL> = {};
 
   for (const term of terms) {
-    const condition =
-      term.matchType === "regex"
-        ? sql`${messages.content} REGEXP ${term.term}`
-        : sql`${messages.content} LIKE ${`%${term.term}%`}`;
+    const condition = await watchTermCondition(term);
 
     selection[`c${term.id}`] = sql<number>`SUM(CASE WHEN ${condition} THEN 1 ELSE 0 END)`;
-    selection[`l${term.id}`] = sql<Date | null>`MAX(CASE WHEN ${condition} THEN ${messages.receivedAt} END)`;
+    selection[`l${term.id}`] = sql<Date | null>`MAX(CASE WHEN ${condition} THEN ${messages.receivedAt} END)`.mapWith(messages.receivedAt);
   }
 
   const [row] = await db

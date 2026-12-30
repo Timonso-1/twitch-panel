@@ -1,5 +1,5 @@
 import "server-only";
-import { and, count, desc, eq, gt, gte, inArray, like, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, ilike, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
 import {
   adminAuditLog,
@@ -122,9 +122,9 @@ export async function listAccounts(filters: AccountFilters): Promise<{
   if (filters.search) {
     const pattern = `%${filters.search}%`;
     const condition = or(
-      like(adminUsers.username, pattern),
-      like(adminUsers.email, pattern),
-      like(adminUsers.displayName, pattern),
+      ilike(adminUsers.username, pattern),
+      ilike(adminUsers.email, pattern),
+      ilike(adminUsers.displayName, pattern),
     );
     if (condition) conditions.push(condition);
   }
@@ -389,7 +389,7 @@ export async function listAuditEntries(filters: AuditFilters): Promise<{
 }> {
   const conditions: SQL[] = [];
 
-  if (filters.actor) conditions.push(like(adminAuditLog.actorName, `%${filters.actor}%`));
+  if (filters.actor) conditions.push(ilike(adminAuditLog.actorName, `%${filters.actor}%`));
   if (filters.action) conditions.push(eq(adminAuditLog.action, filters.action));
   if (filters.outcome === "success") conditions.push(eq(adminAuditLog.outcome, "success"));
   if (filters.outcome === "failure") conditions.push(eq(adminAuditLog.outcome, "failure"));
