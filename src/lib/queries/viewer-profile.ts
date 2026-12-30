@@ -1,6 +1,8 @@
 import "server-only";
-import { and, count, desc, eq, gt, gte, inArray, like, lte, sql } from "drizzle-orm";
+import { and, count, desc, eq, gt, gte, inArray, ilike, lte, sql } from "drizzle-orm";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
+import { latest, localHour, localWeekday, timeBucket } from "@/lib/db/sql";
 import { buildChannelFilterOptions, type ChannelFilterOption } from "@/lib/channel-filter";
 import { adminViewerNotes, channels, events, messages, moderationActions, viewers } from "@/lib/db/schema";
 import { isFounder, subscriberMonths } from "@/lib/twitch-tags";
@@ -147,7 +149,7 @@ export async function getViewerProfile(
       .select({
         channelName: messages.channelName,
         messageCount: sql<number>`COUNT(*)`.mapWith(Number),
-        lastMessageAt: sql<Date>`MAX(${messages.receivedAt})`,
+        lastMessageAt: latest(messages.receivedAt),
       })
       .from(messages)
       .where(eq(messages.userId, userId))
@@ -191,7 +193,7 @@ export async function getViewerProfile(
       .select({
         maxMonths: sql<number | null>`MAX(${events.months})`,
         // "Prime" bleibt aussen vor, weil sich Prime nicht in die Zahlenlogik einordnet.
-        maxTier: sql<string | null>`MAX(CASE WHEN ${events.subTier} REGEXP '^[0-9]+$' THEN ${events.subTier} END)`,
+        maxTier: sql<string | null>`MAX(CASE WHEN ${events.subTier} ~ '^[0-9]+$' THEN ${events.subTier} END)`,
         hasPrime: sql<number>`SUM(CASE WHEN LOWER(${events.subTier}) = 'prime' THEN 1 ELSE 0 END)`.mapWith(Number),
       })
       .from(events)
@@ -345,7 +347,7 @@ export async function getViewerMessagesPage(
   const conditions = [eq(messages.userId, userId)];
 
   if (filters.channelUuids?.length) conditions.push(inArray(messages.channelUuid, filters.channelUuids));
-  if (filters.content) conditions.push(like(messages.content, `%${filters.content}%`));
+  if (filters.content) conditions.push(ilike(messages.content, `%${filters.content}%`));
   if (filters.withBits) conditions.push(gt(messages.bits, 0));
 
   const from = parseFilterDate(filters.from);
@@ -550,23 +552,19 @@ export async function getViewerActivity(userId: string, days = 30): Promise<View
 
   const rows = await db
     .select({
-      bucket: sql<string>`DATE_FORMAT(${messages.receivedAt}, '%Y-%m-%d')`,
+      bucket: timeBucket(messages.receivedAt, "YYYY-MM-DD"),
       total: sql<number>`COUNT(*)`.mapWith(Number),
     })
     .from(messages)
     .where(and(eq(messages.userId, userId), sql`${messages.receivedAt} >= ${since}`))
-    .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, '%Y-%m-%d')`);
+    .groupBy(timeBucket(messages.receivedAt, "YYYY-MM-DD"));
 
   const map = new Map(rows.map((row) => [row.bucket, row.total]));
-  const points: ViewerActivityPoint[] = [];
 
-  for (let time = since.getTime(); time <= Date.now(); time += 24 * 60 * 60 * 1000) {
-    const date = new Date(time);
-    const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
-    points.push({ bucket: date.toISOString(), messages: map.get(key) ?? 0 });
-  }
-
-  return points;
+  return bucketStarts(since, new Date(), false).map((date) => ({
+    bucket: date.toISOString(),
+    messages: map.get(bucketKey(date, false)) ?? 0,
+  }));
 }
 
 export interface HourDistributionPoint {
@@ -578,12 +576,12 @@ export interface HourDistributionPoint {
 export async function getViewerHourDistribution(userId: string): Promise<HourDistributionPoint[]> {
   const rows = await db
     .select({
-      hour: sql<number>`HOUR(${messages.receivedAt})`.mapWith(Number),
+      hour: localHour(messages.receivedAt),
       total: sql<number>`COUNT(*)`.mapWith(Number),
     })
     .from(messages)
     .where(eq(messages.userId, userId))
-    .groupBy(sql`HOUR(${messages.receivedAt})`);
+    .groupBy(localHour(messages.receivedAt));
 
   const map = new Map(rows.map((row) => [row.hour, row.total]));
 
@@ -598,28 +596,22 @@ export interface WeekdayDistributionPoint {
   messages: number;
 }
 
-const WEEKDAY_LABELS = ["So", "Mo", "Di", "Mi", "Do", "Fr", "Sa"];
+const WEEKDAY_LABELS = ["Mo", "Di", "Mi", "Do", "Fr", "Sa", "So"];
 
 /** Verteilung der Nachrichten über die Wochentage. */
 export async function getViewerWeekdayDistribution(userId: string): Promise<WeekdayDistributionPoint[]> {
   const rows = await db
     .select({
-      // MySQL: DAYOFWEEK liefert 1 = Sonntag.
-      day: sql<number>`DAYOFWEEK(${messages.receivedAt})`.mapWith(Number),
+      day: localWeekday(messages.receivedAt),
       total: sql<number>`COUNT(*)`.mapWith(Number),
     })
     .from(messages)
     .where(eq(messages.userId, userId))
-    .groupBy(sql`DAYOFWEEK(${messages.receivedAt})`);
+    .groupBy(localWeekday(messages.receivedAt));
 
   const map = new Map(rows.map((row) => [row.day, row.total]));
 
-  // Montag als erster Tag der Woche.
-  const order = [2, 3, 4, 5, 6, 7, 1];
-  return order.map((index) => ({
-    day: WEEKDAY_LABELS[index - 1],
-    messages: map.get(index) ?? 0,
-  }));
+  return WEEKDAY_LABELS.map((day, index) => ({ day, messages: map.get(index) ?? 0 }));
 }
 
 /**

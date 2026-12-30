@@ -1,4 +1,4 @@
-# Lokaler Stack zum Ausprobieren: eigene MariaDB + Panel aus dem Dockerfile.
+# Lokaler Stack zum Ausprobieren: eigenes PostgreSQL + Panel aus dem Dockerfile.
 # Komplett getrennt von der .env (die auf die echte Bot-Datenbank zeigen kann).
 #
 #   docker compose up -d --build
@@ -9,17 +9,18 @@
 # hinzugekommene Dateien: npm run migrate (Zugangsdaten siehe README). Zuruecksetzen: docker compose down -v
 services:
   db:
-    image: mariadb:11.4
+    image: postgres:18-alpine
     environment:
-      MARIADB_ROOT_PASSWORD: local-root
-      MARIADB_DATABASE: twitch_panel
+      POSTGRES_USER: twitch
+      POSTGRES_PASSWORD: local-twitch
+      POSTGRES_DB: twitch
     ports:
-      - "13307:3306"
+      - "127.0.0.1:15432:5432"
     volumes:
-      - db-data:/var/lib/mysql
+      - db-data:/var/lib/postgresql
       - ./sql:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      test: ["CMD-SHELL", "pg_isready -U twitch -d twitch -h 127.0.0.1"]
       interval: 5s
       timeout: 5s
       retries: 20
@@ -33,10 +34,10 @@ services:
       - "3000:3000"
     environment:
       DB_HOST: db
-      DB_PORT: "3306"
-      DB_USER: root
-      DB_PASSWORD: local-root
-      DB_NAME: twitch_panel
+      DB_PORT: "5432"
+      DB_USER: twitch
+      DB_PASSWORD: local-twitch
+      DB_NAME: twitch
       # Nur fuer lokal: fester Schluessel, damit 2FA-Secrets Neustarts ueberleben.
       ENCRYPTION_KEY: bG9jYWwtZGV2LWtleS0wMTIzNDU2Nzg5YWJjZGVmISE=
       APP_URL: http://localhost:3000

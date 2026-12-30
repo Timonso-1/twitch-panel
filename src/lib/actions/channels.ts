@@ -98,17 +98,14 @@ const updateSchema = channelSchema.extend({
 });
 
 /**
- * MySQL 1451: eine andere Tabelle verweist noch per Fremdschlüssel auf die Zeile.
- * Sollte nach sql/008_drop_channel_fks.sql nicht mehr auftreten, faengt aber
- * spaeter wieder eingespielte Constraints ab, statt eine 500 zu werfen.
+ * 23503: eine andere Tabelle verweist noch per Fremdschlüssel auf die Zeile.
+ * Das Schema enthält keine solchen Verweise auf `channels`. Der Fall ist nur
+ * möglich, wenn der Bot die Tabellen selbst angelegt hat.
  */
 function isForeignKeyViolation(error: unknown): boolean {
-  return (
-    typeof error === "object" &&
-    error !== null &&
-    "errno" in error &&
-    (error as { errno?: unknown }).errno === 1451
-  );
+  // Drizzle verpackt den Fehler des Treibers in `cause`.
+  const cause = (error as { cause?: { code?: unknown } } | null)?.cause;
+  return cause?.code === "23503";
 }
 
 export async function updateChannelAction(_prev: ActionState, formData: FormData): Promise<ActionState> {
@@ -192,7 +189,7 @@ export async function deleteChannelAction(_prev: ActionState, formData: FormData
 
     return errorState(
       "Der Channel kann nicht gelöscht werden, weil die Datenbank noch Fremdschlüssel auf ihn hält. " +
-        "Bitte sql/008_drop_channel_fks.sql einspielen oder den Channel stattdessen deaktivieren.",
+        "Bitte `npm run migrate` ausführen oder den Channel stattdessen deaktivieren.",
     );
   }
 

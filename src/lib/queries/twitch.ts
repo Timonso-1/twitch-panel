@@ -1,6 +1,7 @@
 import "server-only";
-import { and, count, desc, eq, gte, inArray, like, lte, or, sql, type SQL } from "drizzle-orm";
+import { and, count, desc, eq, gte, inArray, ilike, lte, or, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { events, messages, moderationActions, viewers } from "@/lib/db/schema";
 import { roleFilterBadge } from "@/lib/twitch-tags";
 
@@ -61,18 +62,18 @@ function buildMessageConditions(filters: MessageFilters): SQL | undefined {
 
   if (filters.user) {
     const pattern = `%${filters.user}%`;
-    const condition = or(like(messages.userName, pattern), like(messages.displayName, pattern));
+    const condition = or(ilike(messages.userName, pattern), ilike(messages.displayName, pattern));
     if (condition) conditions.push(condition);
   }
 
-  if (filters.content) conditions.push(like(messages.content, `%${filters.content}%`));
+  if (filters.content) conditions.push(ilike(messages.content, `%${filters.content}%`));
 
   const badge = filters.role ? roleFilterBadge(filters.role) : null;
 
   if (badge) {
     // Der rohe Tag sieht aus wie "moderator/1,subscriber/12". Die
     // Wortgrenze verhindert, dass "founder" auch in "cofounder" trifft.
-    conditions.push(sql`${messages.badges} REGEXP ${`(^|,)${badge}/`}`);
+    conditions.push(sql`${messages.badges} ~* ${`(^|,)${badge}/`}`);
   } else {
     switch (filters.role) {
       case "mod":
@@ -340,7 +341,7 @@ export async function listEvents(filters: EventFilters): Promise<{ items: EventL
 
   if (filters.channelUuids?.length) conditions.push(inArray(events.channelUuid, filters.channelUuids));
   if (filters.eventType) conditions.push(eq(events.eventType, filters.eventType));
-  if (filters.user) conditions.push(like(events.userName, `%${filters.user}%`));
+  if (filters.user) conditions.push(ilike(events.userName, `%${filters.user}%`));
 
   const from = parseDate(filters.from);
   const to = parseDate(filters.to, true);
@@ -422,7 +423,7 @@ export async function listModerationActions(filters: ModerationFilters): Promise
 
   if (filters.channelUuids?.length) conditions.push(inArray(moderationActions.channelUuid, filters.channelUuids));
   if (filters.action) conditions.push(eq(moderationActions.action, filters.action));
-  if (filters.target) conditions.push(like(moderationActions.targetUserName, `%${filters.target}%`));
+  if (filters.target) conditions.push(ilike(moderationActions.targetUserName, `%${filters.target}%`));
 
   const from = parseDate(filters.from);
   const to = parseDate(filters.to, true);
@@ -490,9 +491,9 @@ export async function listViewers(filters: ViewerFilters): Promise<{ items: View
   if (filters.search) {
     const pattern = `%${filters.search}%`;
     const condition = or(
-      like(viewers.userName, pattern),
-      like(viewers.displayName, pattern),
-      like(viewers.userId, pattern),
+      ilike(viewers.userName, pattern),
+      ilike(viewers.displayName, pattern),
+      ilike(viewers.userId, pattern),
     );
     if (condition) conditions.push(condition);
   }
@@ -519,7 +520,8 @@ export async function listViewers(filters: ViewerFilters): Promise<{ items: View
     })
     .from(viewers)
     .where(where)
-    .orderBy(orderBy)
+    // Zweites Kriterium, damit sich Gleichstände beim Blättern nicht verschieben.
+    .orderBy(orderBy, viewers.userId)
     .limit(filters.pageSize)
     .offset((filters.page - 1) * filters.pageSize);
 
@@ -540,7 +542,7 @@ export async function getViewerDetail(userId: string): Promise<ViewerDetail | nu
       .select({
         channelName: messages.channelName,
         messageCount: sql<number>`COUNT(*)`.mapWith(Number),
-        lastMessageAt: sql<Date>`MAX(${messages.receivedAt})`,
+        lastMessageAt: latest(messages.receivedAt),
       })
       .from(messages)
       .where(eq(messages.userId, userId))

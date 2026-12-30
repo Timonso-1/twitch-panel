@@ -1,6 +1,8 @@
 import "server-only";
 import { count, desc, eq, gte, sql } from "drizzle-orm";
+import { bucketKey, bucketStarts } from "@/lib/buckets";
 import { db } from "@/lib/db";
+import { timeBucket } from "@/lib/db/sql";
 import { channels, messages, viewers } from "@/lib/db/schema";
 
 /**
@@ -70,24 +72,18 @@ export async function getPublicActivity(): Promise<Array<{ hour: string; message
 
     const rows = await db
       .select({
-        bucket: sql<string>`DATE_FORMAT(${messages.receivedAt}, '%Y-%m-%d %H')`,
+        bucket: timeBucket(messages.receivedAt, "YYYY-MM-DD HH24"),
         total: sql<number>`COUNT(*)`.mapWith(Number),
       })
       .from(messages)
       .where(gte(messages.receivedAt, since))
-      .groupBy(sql`DATE_FORMAT(${messages.receivedAt}, '%Y-%m-%d %H')`);
+      .groupBy(timeBucket(messages.receivedAt, "YYYY-MM-DD HH24"));
 
     const map = new Map(rows.map((row) => [row.bucket, row.total]));
     const points: Array<{ hour: string; messages: number }> = [];
 
-    const start = new Date(since);
-    start.setMinutes(0, 0, 0);
-
-    for (let time = start.getTime(); time <= Date.now(); time += 60 * 60 * 1000) {
-      const date = new Date(time);
-      const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")} ${String(date.getHours()).padStart(2, "0")}`;
-
-      points.push({ hour: date.toISOString(), messages: map.get(key) ?? 0 });
+    for (const date of bucketStarts(since, new Date(), true)) {
+      points.push({ hour: date.toISOString(), messages: map.get(bucketKey(date, true)) ?? 0 });
     }
 
     return points;

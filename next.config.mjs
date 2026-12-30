@@ -9,7 +9,7 @@ const nextConfig = {
   // (z. B. wegen einer package-lock.json im Benutzerverzeichnis).
   outputFileTracingRoot: projectRoot,
   reactStrictMode: true,
-  serverExternalPackages: ["@node-rs/argon2", "mysql2"],
+  serverExternalPackages: ["@node-rs/argon2", "pg"],
   poweredByHeader: false,
   async headers() {
     return [

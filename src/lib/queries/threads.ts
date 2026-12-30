@@ -1,6 +1,7 @@
 import "server-only";
 import { and, desc, eq, inArray, isNotNull, sql, type SQL } from "drizzle-orm";
 import { db } from "@/lib/db";
+import { latest } from "@/lib/db/sql";
 import { messages } from "@/lib/db/schema";
 import { inRange } from "@/lib/queries/range-filter";
 import type { ResolvedRange } from "@/lib/range";
@@ -188,7 +189,7 @@ export async function getTopThreads(
       parentId: messages.replyToMessageId,
       replies: sql<number>`COUNT(*)`.mapWith(Number),
       participants: sql<number>`COUNT(DISTINCT ${messages.userId})`.mapWith(Number),
-      lastReplyAt: sql<Date>`MAX(${messages.receivedAt})`,
+      lastReplyAt: latest(messages.receivedAt),
     })
     .from(messages)
     .where(and(...conditions))

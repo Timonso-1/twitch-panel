@@ -5,7 +5,7 @@ Guidance for working in this repository. User-facing text in the panel is German
 ## What this is
 
 TwitchPanel: an internal admin panel for a Twitch chat-monitoring bot. Next.js (App Router, React 19,
-TypeScript, Tailwind v4), MariaDB through Drizzle ORM, npm. The bot writes the Twitch tables
+TypeScript, Tailwind v4), PostgreSQL through Drizzle ORM, npm. The bot writes the Twitch tables
 (`channels`, `messages`, `events`, `moderation_actions`, `users`); the panel owns the `admin_*` tables.
 
 ## Commands
@@ -18,15 +18,15 @@ TypeScript, Tailwind v4), MariaDB through Drizzle ORM, npm. The bot writes the T
 | `npm run migrate`                 | Apply pending `sql/*.sql` (`-- --status`, `-- --baseline`) |
 | `npm run seed`                    | Default roles and the first superadmin                |
 | `npm run seed:demo`               | Fake chat data, **local Docker DB only**              |
-| `docker compose up -d --build`    | Local stack: MariaDB + the panel on :3000             |
+| `docker compose up -d --build`    | Local stack: PostgreSQL + the panel on :3000          |
 
 CI runs typecheck, tests and the production build. Run typecheck and tests before committing.
 
 ## Databases: do not touch the real one
 
-`.env` may point at the real bot database (an SSH tunnel on `127.0.0.1:13306`). Never run `migrate`,
+`.env` may point at the real bot database (`10.0.0.1:5432` through the Cloudflare One Client). Never run `migrate`,
 `seed` or `seed:demo` against it unless the user explicitly asks. The local Docker stack uses
-`127.0.0.1:13307` (root / `local-root`, database `twitch_panel`); pass those values as environment
+`127.0.0.1:15432` (twitch / `local-twitch`, database `twitch`); pass those values as environment
 variables on the command line instead of editing `.env`. `seed:demo` refuses anything but a local host.
 `DEMO_SCALE=60` produces roughly 460k messages for load checks.
 
@@ -60,6 +60,12 @@ The panel tables have no foreign keys to `admin_users`: clean them up in `delete
 - Several files use CRLF line endings. Multi-line string replacement through shell scripts silently
   misses; use the editor tools and verify the change landed.
 - Existing code comments are German; commit messages and new code identifiers are English.
+- All timestamps are `timestamptz`. Group by day or hour only through `src/lib/db/sql.ts` (`timeBucket`, `localHour`,
+  `localWeekday`) and build chart axes with `src/lib/buckets.ts`, so SQL and JavaScript use the same local boundaries.
+  The Docker image sets `TZ=Europe/Berlin`.
+- PostgreSQL compares text case-sensitively: use `ilike` for searches. User-written watch-term patterns must go through
+  `watchTermCondition`, which translates JavaScript regex syntax (`\b` is not a word boundary in PostgreSQL).
+- Raw `MAX(timestamp)` comes back as text: use `latest(column)`.
 - The statement timeout is 15 s (`src/lib/db/index.ts`). Prefer indexed ranges and cache heavy aggregates.
 - Health: `/api/health` is liveness only (no DB, used by the Docker `HEALTHCHECK`);
   `/api/health/ready` also checks the database (for monitoring).

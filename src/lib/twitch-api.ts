@@ -263,6 +263,19 @@ export async function getCachedViewerAvatars(userIds: string[]): Promise<Map<str
   return result;
 }
 
+/** Überschreibt einen vorhandenen Eintrag mit den neu geladenen Werten. */
+const REPLACE_PROFILE = {
+  login: sql`excluded.login`,
+  displayName: sql`excluded.display_name`,
+  profileImageUrl: sql`excluded.profile_image_url`,
+  offlineImageUrl: sql`excluded.offline_image_url`,
+  description: sql`excluded.description`,
+  broadcasterType: sql`excluded.broadcaster_type`,
+  twitchCreatedAt: sql`excluded.twitch_created_at`,
+  fetchedAt: sql`excluded.fetched_at`,
+  notFound: false,
+};
+
 /** Holt Profile bei Twitch und schreibt sie in den Zwischenspeicher. */
 async function refreshProfiles(userIds: string[]): Promise<void> {
   const users = await fetchUsersFromApi(userIds, "id");
@@ -286,19 +299,7 @@ async function refreshProfiles(userIds: string[]): Promise<void> {
           notFound: false,
         })),
       )
-      .onDuplicateKeyUpdate({
-        set: {
-          login: sql`VALUES(login)`,
-          displayName: sql`VALUES(display_name)`,
-          profileImageUrl: sql`VALUES(profile_image_url)`,
-          offlineImageUrl: sql`VALUES(offline_image_url)`,
-          description: sql`VALUES(description)`,
-          broadcasterType: sql`VALUES(broadcaster_type)`,
-          twitchCreatedAt: sql`VALUES(twitch_created_at)`,
-          fetchedAt: sql`VALUES(fetched_at)`,
-          notFound: sql`0`,
-        },
-      });
+.onConflictDoUpdate({ target: adminViewerProfiles.userId, set: REPLACE_PROFILE });
   }
 
   const missing = userIds.filter((id) => !foundIds.has(id));
@@ -307,8 +308,9 @@ async function refreshProfiles(userIds: string[]): Promise<void> {
     await db
       .insert(adminViewerProfiles)
       .values(missing.map((userId) => ({ userId, fetchedAt, notFound: true })))
-      .onDuplicateKeyUpdate({
-        set: { fetchedAt: sql`VALUES(fetched_at)`, notFound: sql`1` },
+      .onConflictDoUpdate({
+        target: adminViewerProfiles.userId,
+        set: { fetchedAt, notFound: true },
       });
   }
 }
@@ -378,19 +380,7 @@ export async function getViewerAvatars(userIds: string[]): Promise<Map<string, V
             notFound: false,
           })),
         )
-        .onDuplicateKeyUpdate({
-          set: {
-            login: sql`VALUES(login)`,
-            displayName: sql`VALUES(display_name)`,
-            profileImageUrl: sql`VALUES(profile_image_url)`,
-            offlineImageUrl: sql`VALUES(offline_image_url)`,
-            description: sql`VALUES(description)`,
-            broadcasterType: sql`VALUES(broadcaster_type)`,
-            twitchCreatedAt: sql`VALUES(twitch_created_at)`,
-            fetchedAt: sql`VALUES(fetched_at)`,
-            notFound: sql`0`,
-          },
-        });
+.onConflictDoUpdate({ target: adminViewerProfiles.userId, set: REPLACE_PROFILE });
     } catch (error) {
       console.error("[twitch] Profil-Cache nicht schreibbar:", error);
     }
@@ -412,9 +402,10 @@ export async function getViewerAvatars(userIds: string[]): Promise<Map<string, V
       await db
         .insert(adminViewerProfiles)
         .values(missing.map((userId) => ({ userId, fetchedAt, notFound: true })))
-        .onDuplicateKeyUpdate({
-          set: { fetchedAt: sql`VALUES(fetched_at)`, notFound: sql`1` },
-        });
+        .onConflictDoUpdate({
+        target: adminViewerProfiles.userId,
+        set: { fetchedAt, notFound: true },
+      });
     } catch (error) {
       console.error("[twitch] Profil-Cache nicht schreibbar:", error);
     }

@@ -13,19 +13,20 @@ ENV NEXT_TELEMETRY_DISABLED=1
 # Der Build prüft nur, ob die Variablen gesetzt sind, und baut sie nicht ein
 # (geprüft). Echte Werte setzt Coolify zur Laufzeit; so landen keine
 # Secrets in den Image-Layern.
-RUN DB_HOST=build DB_PORT=3306 DB_USER=build DB_PASSWORD=build DB_NAME=build \
+RUN DB_HOST=build DB_PORT=5432 DB_USER=build DB_PASSWORD=build DB_NAME=build \
     ENCRYPTION_KEY=YnVpbGQtcGxhY2Vob2xkZXItbm90LWEtcmVhbC1rZXk= \
     npm run build && npm prune --omit=dev
 
 FROM node:22-bookworm-slim AS runner
 WORKDIR /app
-ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0
+# TZ bestimmt die Tages- und Stundengrenzen aller Auswertungen (src/lib/db/sql.ts).
+ENV NODE_ENV=production NEXT_TELEMETRY_DISABLED=1 PORT=3000 HOSTNAME=0.0.0.0 TZ=Europe/Berlin
 COPY --from=build --chown=node:node /app/package.json ./
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/.next ./.next
 COPY --from=build --chown=node:node /app/public ./public
 # Migrationen im Container: `npm run migrate` (siehe CLAUDE.md). Der Runner ist
-# reines JavaScript und braucht nur mysql2, das im Image ohnehin vorhanden ist.
+# reines JavaScript und braucht nur pg, das im Image ohnehin vorhanden ist.
 COPY --from=build --chown=node:node /app/sql ./sql
 COPY --from=build --chown=node:node /app/scripts/migrate.mjs ./scripts/migrate.mjs
 COPY --from=build --chown=node:node /app/next.config.mjs ./
